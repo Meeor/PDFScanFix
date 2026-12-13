@@ -3,6 +3,7 @@ param(
     [string]$PythonExe,
     [string]$Wheelhouse,
     [string]$ModelPath,
+    [string]$VCRedistDirectory,
     [string]$BuildEnvironment = (Join-Path $PSScriptRoot '.venv-build'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist')
 )
@@ -24,6 +25,33 @@ if (!$PythonExe) {
 }
 & $PythonExe -c "import sys, platform; raise SystemExit(sys.version_info[:2] != (3, 12) or platform.machine().upper() not in ('AMD64', 'X86_64') or sys.maxsize <= 2**32)"
 if ($LASTEXITCODE -ne 0) { throw 'CPython 3.12 x64 is required.' }
+
+if (!$VCRedistDirectory) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+        $vsInstall = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Redist.14.Latest -property installationPath |
+            Select-Object -First 1
+        if ($vsInstall) {
+            $VCRedistDirectory = Get-ChildItem -LiteralPath (Join-Path $vsInstall 'VC/Redist/MSVC') -Directory -ErrorAction SilentlyContinue |
+                Where-Object Name -Match '^\d+\.\d+\.\d+$' |
+                Sort-Object { [version]$_.Name } -Descending |
+                ForEach-Object {
+                    Get-ChildItem -LiteralPath (Join-Path $_.FullName 'x64') -Filter 'Microsoft.VC*.CRT' -Directory -ErrorAction SilentlyContinue
+                } |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
+    }
+}
+if (!$VCRedistDirectory) { throw 'Supply the licensed Visual Studio desktop x64 CRT REDIST directory with -VCRedistDirectory.' }
+$VCRedistDirectory = (Resolve-Path -LiteralPath $VCRedistDirectory).Path
+foreach ($name in 'msvcp140.dll','msvcp140_1.dll','vcruntime140.dll','vcruntime140_1.dll') {
+    $dll = Join-Path $VCRedistDirectory $name
+    if (!(Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Missing CRT REDIST file: $name" }
+    $signature = Get-AuthenticodeSignature -LiteralPath $dll
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        throw "Microsoft Authenticode validation failed for $name. Use the official desktop x64 REDIST files."
+    }
+}
 
 New-Item -ItemType Directory -Path $packageCache -Force | Out-Null
 if ($ModelPath) {
@@ -79,14 +107,17 @@ $workPath = Join-Path $projectPath 'build'
 $specPath = Join-Path $packagingPath 'PDFScanFix.spec'
 $stagedDistPath = Join-Path $workPath 'portable'
 $savedPythonPath = $env:PYTHONPATH
+$savedRedistPath = $env:PDFSCANFIX_VC_REDIST
 try {
     # OpenOCR declares the regular wheel for pip. Only PyInstaller and its
     # subprocesses should resolve cv2 from the staged headless wheel.
     $env:PYTHONPATH = $headlessOverlay
+    $env:PDFSCANFIX_VC_REDIST = $VCRedistDirectory
     & $venvPython -m PyInstaller --noconfirm --clean --distpath $stagedDistPath --workpath $workPath $specPath
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller could not build the executable.' }
 } finally {
     $env:PYTHONPATH = $savedPythonPath
+    $env:PDFSCANFIX_VC_REDIST = $savedRedistPath
 }
 $stagedExePath = Join-Path $stagedDistPath 'PDFScanFix.exe'
 if (!(Test-Path -LiteralPath $stagedExePath -PathType Leaf)) { throw 'PDFScanFix.exe was not produced.' }

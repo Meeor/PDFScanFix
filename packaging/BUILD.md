@@ -1,6 +1,6 @@
 # Windows x64 포터블 빌드
 
-빌드 환경에 CPython 3.12 x64와 Tcl/Tk가 필요합니다. 동봉된 EXE를 실행하는 컴퓨터에는 Python이 필요 없습니다. 프로젝트 폴더에서 PowerShell로 아래 명령을 실행합니다.
+빌드 환경에 CPython 3.12 x64와 Tcl/Tk, 그리고 Visual Studio의 공식 데스크톱 x64 CRT REDIST 파일이 필요합니다. Visual Studio 설치에서 REDIST를 자동으로 찾습니다. 별도 설치 경로를 사용하면 `-VCRedistDirectory`에 `x64\Microsoft.VC145.CRT` 폴더 경로를 지정하세요. EXE는 Python과 필요한 VC 런타임을 포함하고 Windows 10/11의 시스템 UCRT를 사용합니다. 프로젝트 폴더에서 PowerShell로 아래 명령을 실행합니다.
 
 ```powershell
 & .\build_portable.ps1

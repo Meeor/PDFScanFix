@@ -6,3 +6,4 @@
 **/__pycache__/
 **/.pytest_cache/
 *.py[cod]
+/PDFScanFix_보정_테스트_*.pdf

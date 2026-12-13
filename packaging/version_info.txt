@@ -5,9 +5,11 @@ VSVersionInfo(
     ),
     kids=[
         StringFileInfo([StringTable('041204B0', [
+            StringStruct('Comments', 'Developed with OpenAI Codex. Source: https://github.com/Meeor/PDFScanFix'),
             StringStruct('FileDescription', 'PDFScanFix Portable'),
             StringStruct('FileVersion', '1.0.0'),
             StringStruct('InternalName', 'PDFScanFix'),
+            StringStruct('LegalCopyright', 'PDFScanFix contributors. Licensed under GNU AGPL v3.'),
             StringStruct('OriginalFilename', 'PDFScanFix.exe'),
             StringStruct('ProductName', 'PDFScanFix'),
             StringStruct('ProductVersion', '1.0.0'),

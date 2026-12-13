@@ -9,6 +9,7 @@
 - [사용 설명서](사용설명서.md)
 - [변경과 검증 기록](작업기록.md)
 - [Windows 빌드 방법](packaging/BUILD.md)
+- [합성 테스트 PDF 생성 코드](examples/make_sample_pdf.py)
 
 ## 제작 및 검증
 
