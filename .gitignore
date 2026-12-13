@@ -1,0 +1,8 @@
+/.venv*/
+/build/
+/dist/
+/packaging-cache/
+/wheelhouse/
+**/__pycache__/
+**/.pytest_cache/
+*.py[cod]
