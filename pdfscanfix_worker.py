@@ -28,11 +28,12 @@ LABELS = {
     "center": "문서 중앙정렬 중",
     "sharpen": "선명도 개선 중",
     "edge": "가장자리 분석 및 정리 중",
+    "recenter": "가장자리 정리 후 중앙정렬 중",
     "validate": "페이지 확인 중",
     "write": "페이지를 결과에 반영 중",
 }
 WEIGHTS = {"load": 10, "photo": 15, "deskew": 15, "center": 20, "sharpen": 15,
-           "edge": 12, "validate": 3, "write": 10}
+           "edge": 12, "recenter": 12, "validate": 3, "write": 10}
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,8 @@ def stages_for(settings):
     enabled = {"load", "validate", "write"}
     if settings.horizontal or settings.vertical:
         enabled.add("center")
+        if settings.edge:
+            enabled.add("recenter")
     for stage, active in (
         ("photo", settings.photo_active), ("deskew", settings.deskew),
         ("sharpen", settings.sharpen), ("edge", settings.edge),
@@ -126,6 +129,35 @@ def safe_center_shift(image, envelope, layout, settings, dpi):
     return round(shift_x), round(shift_y), reason
 
 
+def safe_recenter_shift(image, envelope, layout, settings, dpi, first_shift):
+    """Re-measure after cleanup; clamp total movement and never discard ink."""
+    dx, dy, reason = safe_center_shift(image, envelope, layout, settings, dpi)
+    width, height = image.size
+    result = []
+    for delta, initial, size, pct, enabled in zip(
+            (dx, dy), first_shift, (width, height), (settings.x_max, settings.y_max),
+            (settings.horizontal, settings.vertical), strict=True):
+        cap = int(size * pct / 100)
+        result.append(max(-cap-initial, min(cap-initial, delta)) if enabled else 0)
+    dx, dy = result
+    # Unlike layout bounds alone, this checks the actual pixels which would be
+    # lost (including faint graphics/colored content at the canvas boundary).
+    rgb = np.asarray(image)
+    for axis, delta in enumerate((dx, dy)):
+        if not delta:
+            continue
+        view = rgb.transpose(1, 0, 2) if axis == 0 else rgb
+        if delta > 0:
+            view = view[::-1]
+        strip = view[:abs(delta)]
+        low, high = strip.min(axis=2), strip.max(axis=2)
+        occupied = np.any((low < 245) | (high-low > 8), axis=1)
+        hits = np.flatnonzero(occupied)
+        if len(hits):
+            result[axis] = int(hits[0]) * (1 if delta > 0 else -1)
+    return *result, reason
+
+
 def edge_safe(image, angle, settings):
     safe, residual, reason = engine.check_edge_cleanup_safety(image, max_residual_angle=0.35)
     if settings.deskew and abs(angle) > 1e-6:
@@ -160,6 +192,9 @@ def process_document(job, report, cancelled=None, logger=None):
     steps = stages_for(settings)
     weights = sum(WEIGHTS[stage] for stage in steps)
     logger = logger or logging.getLogger(__name__)
+    logger.info("가장자리 엔진 패치=V4 출력DPI=%d OCR_DPI=%d 정리강도=%s 선명도=%s 사진보정=%s",
+                settings.output_dpi, settings.ocr_dpi, settings.edge_strength,
+                settings.sharpness if settings.sharpen else "미사용", settings.photo_active)
     detector = None
     if cancelled and cancelled():
         raise Cancelled
@@ -284,6 +319,7 @@ def process_document(job, report, cancelled=None, logger=None):
                 preview(image)
                 advance("sharpen")
 
+            edge_changed = False
             if settings.edge:
                 start("edge")
                 permitted, residual, reason = edge_safe(image, angle, settings)
@@ -297,14 +333,34 @@ def process_document(job, report, cancelled=None, logger=None):
                         strength=settings.edge_strength, use_user_limit_on_excess=settings.edge_use_limit,
                         detect_boundary=settings.edge_boundary, text_rects=(edge_text or {}).get("text_rects", ()),
                         padding_px=max(3, int(min(image.size) * 0.0015)),
-                        translated_by=(shift_x, shift_y),
+                        translated_by=(shift_x, shift_y), analysis_dpi=work_dpi,
                     )
                     logger.info("페이지 %d 가장자리 검증 결과 %s", number, stats)
-                    if mask is not None and stats and stats.get("cleaned_pixels", 0):
+                    edge_changed = bool(mask is not None and stats and stats.get("cleaned_pixels", 0))
+                    if edge_changed:
+                        report("status", f"{number}페이지 · 가장자리 정리 영역 표시 중")
                         preview(image, mask=mask, reliable=True)
+                    else:
+                        report("status", f"{number}페이지 · 안전하게 정리할 가장자리 없음")
                     image = cleaned
                     preview(image)
+                else:
+                    report("status", f"{number}페이지 · 기울기 안전 조건으로 가장자리 정리 생략")
                 advance("edge")
+
+            if "recenter" in steps:
+                start("recenter")
+                if edge_changed:
+                    envelope = engine.detect_text_envelope(detector, image, preserve_single=True)
+                    layout = engine.detect_layout_envelope(image)
+                    dx, dy, reason = safe_recenter_shift(image, envelope, layout, settings, work_dpi, (shift_x, shift_y))
+                    if dx or dy:
+                        image = engine.shift_image_xy(image, dx, dy)
+                        shift_x += dx
+                        shift_y += dy
+                        preview(image)
+                    logger.info("페이지 %d 2차 중앙정렬 x=%d y=%d 누적=(%d,%d) %s", number, dx, dy, shift_x, shift_y, reason)
+                advance("recenter")
 
             start("validate")
             if not (image.width and image.height and rect.width > 0 and rect.height > 0):
@@ -365,7 +421,9 @@ def preview_copy(image, mask=None):
         mask = mask if isinstance(mask, Image.Image) else Image.fromarray(mask)
         if mask.mode != "L":
             mask = mask.convert("L")
-        mask = mask.resize(small.size, Image.Resampling.NEAREST)
+        # BOX retains sparse noise in a reduced preview. This is display-only;
+        # the full-size deletion mask is unchanged.
+        mask = mask.resize(small.size, Image.Resampling.BOX).point(lambda v: 255 if v else 0)
     return small, mask
 
 

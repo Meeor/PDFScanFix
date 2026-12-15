@@ -233,6 +233,144 @@ def _stripe_residue(band, prefix, limit, padding, darkness):
     return mask if np.any(mask) else None
 
 
+def _light_margin_noise_native(band, limit, padding, strength, diagnostics=None):
+    """Find a repeated, localized dirty white margin, including dark specks.
+
+    Preserve coherent print and color. Unlike the legacy stripe detector, the
+    dirty strip can begin behind a white fringe and contain discontinuous ink.
+    """
+    def reject(reason):
+        if diagnostics is not None:
+            diagnostics["reason"] = reason
+        return None
+
+    if limit < 3 or band.shape[1] < 80:
+        return reject("범위 부족")
+    context = min(len(band), limit + max(12, 3 * padding, limit // 2))
+    if context <= limit + 2:
+        return reject("주변 비교 영역 부족")
+    sample = band[:context]
+    low, high = np.min(sample, axis=2), np.max(sample, axis=2)
+    chroma = high - low
+    inner = low[limit:]
+    if np.mean((inner >= 240) & (chroma[limit:] <= 15)) < .78:
+        return reject("내부 흰 여백 부족")
+    reference = float(np.percentile(inner, 85))
+    if reference < 245 or np.mean((low[:limit] >= 235) & (chroma[:limit] <= 15)) < .68:
+        return reject("밝은 종이 비율 부족")
+    contrast = {'보수적': 8, '중간': 6, '강하게': 5}[strength]
+    # Require a dirty band repeated along the edge, rather than isolated text.
+    neutral = (chroma <= 15) & (low <= reference - contrast)
+    marks = (low <= reference - contrast) | (chroma > 15)
+    scale = max(1., band.shape[1] / 1750.)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(marks.astype(np.uint8), connectivity=8)
+    eligible = np.zeros(count, dtype=bool)
+    if count > 1:
+        st = stats[1:]
+        eligible[1:] = ((st[:, 4] <= max(12, round(32 * scale * scale))) &
+                        (st[:, 2] <= max(5, round(8 * scale))) &
+                        (st[:, 3] <= max(5, round(8 * scale))))
+    eligible[np.unique(labels[chroma > 15])] = False
+    seeds = eligible[labels] & neutral
+    # Preserve lines, text-sized components and colored marks plus a margin.
+    protected = marks & ~seeds
+    radius = max(1, padding)
+    guarded = cv2.dilate(protected.astype(np.uint8), np.ones((2*radius+1, 2*radius+1), np.uint8)) != 0
+    candidate = seeds[:limit] & ~guarded[:limit]
+    segments = np.array_split(candidate, 10, axis=1)
+    if sum(np.mean(part) >= .002 for part in segments if part.size) < 6:
+        return reject("반복 분포 부족")
+    if np.mean(candidate) < .003:
+        return reject("노이즈 밀도 부족")
+    # The depth profile identifies the actual dirty strip, not the entire cap.
+    density = np.mean(candidate, axis=1)
+    smooth = np.convolve(density, np.ones(5)/5, mode='same') if len(density) >= 5 else density
+    active = np.flatnonzero(smooth >= max(.003, float(smooth.max()) * .10))
+    if len(active) < 3:
+        return reject("연속 깊이 부족")
+    first, last = int(active[0]), int(active[-1])+1
+    # A broad uniform textured background is not an isolated scan stripe.
+    if first == 0 and last == limit and np.mean(neutral[limit:]) >= .65 * np.mean(neutral[:limit]):
+        return reject("균일한 디자인 배경")
+    first, last = max(0, first-2*radius), min(limit, last+2*radius)
+    # Convert the detected dirty band into an edge-anchored rectangular strip.
+    # Preserve protected structures by shortening the entire strip.
+    result = np.zeros_like(candidate)
+    # A full strip must never bridge a protected component. Stop before
+    # the first protected row, even when noise continues farther inward.
+    blocked = np.flatnonzero(np.any(guarded[:last], axis=1))
+    if len(blocked):
+        last = min(last, int(blocked[0]))
+    if last <= first or not np.any(candidate[first:last]):
+        return reject("보호 구조 또는 유효 노이즈 부족")
+    result[:last] = True
+    return result if np.any(result) else None
+
+
+
+def _light_margin_noise(band, limit, padding, strength, page_scale=1.0, diagnostics=None):
+    # Keep the native detector first. At high output DPI, retry its texture
+    # analysis near 300 DPI, while retaining the original OCR and geometry caps.
+    diag = diagnostics if diagnostics is not None else {}
+    native_diag = {}
+    native = _light_margin_noise_native(band, limit, padding, strength, native_diag)
+    diag['native_reason'] = native_diag.get('reason', '정상')
+    if native is not None:
+        diag.update(method='native', reason='정상')
+        return native
+    diag['reason'] = diag['native_reason']
+    if page_scale <= 1.15:
+        return None
+    factor = 0.5 if 1.8 <= page_scale <= 2.2 else 1.0 / page_scale
+    context = min(len(band), limit + max(12, 3 * padding, limit // 2))
+    if context < 4 or limit < 3:
+        return None
+    sample = cv2.resize(band[:context], (max(1, round(band.shape[1]*factor)),
+                       max(1, round(context*factor))), interpolation=cv2.INTER_CUBIC)
+    ratio = len(sample) / context
+    small_limit = min(len(sample)-3, round(limit*ratio))
+    diag['analysis_scale'] = round(ratio, 4)
+    retry_diag = {}
+    result = _light_margin_noise_native(sample, small_limit, max(1, round(padding*ratio)), strength, retry_diag)
+    if result is None:
+        diag['reason'] = retry_diag.get('reason', '축소 분석 근거 부족')
+        return None
+    depth = min(limit, int(np.count_nonzero(np.any(result, axis=1)) / ratio))
+    # Full-resolution veto: retain colored marks, coherent ink and long faint
+    # lines. Do not blindly upscale a deletion mask from the analysis image.
+    raw = band[:depth]
+    if not len(raw):
+        return None
+    lo, hi = np.min(raw, axis=2), np.max(raw, axis=2)
+    marks = ((lo < 210) | (hi-lo > 15)).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(marks, connectivity=8)
+    st = stats[1:]
+    if len(st):
+        coherent = ((st[:, 4] >= max(12, round(36*page_scale**2))) &
+                    ((st[:, 2] >= round(10*page_scale)) | (st[:, 3] >= round(10*page_scale))))
+        if np.any(coherent):
+            depth = min(depth, max(0, int(st[coherent, 1].min())-padding))
+    _, _, faint_stats, _ = cv2.connectedComponentsWithStats((lo < 242).astype(np.uint8), connectivity=8)
+    st = faint_stats[1:]
+    if len(st):
+        # A long, thin component is likely a printed rule or frame, even if pale.
+        long_side = np.maximum(st[:, 2], st[:, 3])
+        short_side = np.minimum(st[:, 2], st[:, 3])
+        rule = (long_side >= round(32*page_scale)) & (long_side >= 6*short_side)
+        if np.any(rule):
+            depth = min(depth, max(0, int(st[rule, 1].min())-padding))
+    color_rows = np.flatnonzero(np.any(hi-lo > 15, axis=1))
+    if len(color_rows):
+        depth = min(depth, max(0, int(color_rows[0])-padding))
+    if depth <= 0:
+        diag['reason'] = '원본 해상도 보호 검사'
+        return None
+    diag.update(method='normalized', reason='정상', final_depth_px=depth)
+    result = np.zeros((limit, band.shape[1]), dtype=bool)
+    result[:depth] = True
+    return result
+
+
 def cleanup_edge_scan_noise(
     img,
     top_bottom_ratio=0.10,
@@ -247,6 +385,7 @@ def cleanup_edge_scan_noise(
     translated_by=(0, 0),
     side_ratios=None,
     use_user_limit_on_excess=False,
+    analysis_dpi=None,
 ):
     """Return the same-size image, diagnostics, and a separate deletion overlay.
 
@@ -273,6 +412,7 @@ def cleanup_edge_scan_noise(
     has_paper = min(width, height) >= 20 and _paper_is_distinct(rgb)
     agreement_px = max(2, math.ceil(max(width, height) / 600))
     directions = {}
+    page_scale = max(1., float(analysis_dpi) / 300.) if analysis_dpi else max(1., min(width, height) / 2480.)
     stripes = []
 
     # Start at the original raster edge after any known centering translation.
@@ -282,9 +422,10 @@ def cleanup_edge_scan_noise(
     y0, y1 = max(0, move_y), height + min(0, move_y)
     bands = _raster_bands(rgb, x0, y0, x1, y1)
     offsets = (y0, height - y1, x0, width - x1)
+    clipped = (max(0, -move_y), max(0, move_y), max(0, -move_x), max(0, move_x))
 
-    for side, band, offset, axis, user_limit, search_limit, text_limit, candidate in zip(
-        SIDES, bands, offsets, axes, limits, search_depths, text_limits, geometry, strict=True,
+    for side, band, offset, lost, axis, user_limit, search_limit, text_limit, candidate in zip(
+        SIDES, bands, offsets, clipped, axes, limits, search_depths, text_limits, geometry, strict=True,
     ):
         can_scan = has_paper and band.shape[1] >= 20
         detected = _connected_depth(band[:max(0, search_limit - offset)], darkness, recheck=False) if can_scan else 0
@@ -318,11 +459,39 @@ def cleanup_edge_scan_noise(
         residue_limit = recheck_cap if fallback_limit is not None else user_limit
         local_residue_limit = max(0, min(residue_limit, text_limit) - offset)
         residue = _stripe_residue(band, final_depth, local_residue_limit, padding, darkness)
-        stripes.append((final_depth, residue))
         residue_px = 0
         if residue is not None:
-            residue_px = int(np.count_nonzero(residue))
-            final_depth += np.flatnonzero(np.any(residue, axis=1))[-1].item() + 1
+            # Extend only through rows whose unverified pixels are clean paper.
+            # No holes or jumps over protected ink are allowed in a full strip.
+            fringe = band[final_depth:final_depth + len(residue)]
+            lo, hi = np.min(fringe, axis=2), np.max(fringe, axis=2)
+            paper = (lo >= 245) & (hi - lo <= 10)
+            blocked = np.flatnonzero(np.any(~(residue | paper), axis=1))
+            depth = int(blocked[0]) if len(blocked) else len(residue)
+            active = np.flatnonzero(np.any(residue[:depth], axis=1))
+            if len(active):
+                extra = int(active[-1]) + 1
+                residue_px = int(np.count_nonzero(residue[:extra]))
+                final_depth += extra
+        stripes.append((final_depth, None))
+
+        # Only use the new path if the original dark-stripe path found no
+        # connected dark border. Never bypass its explicit content rejection.
+        light_mask = None
+        light_diagnostics = {}
+        light_cap = 0
+        if can_scan and not detected and not final_depth and residue is None:
+            # The first centering can move the original edge inward. Synthetic
+            # white padding must not consume the original-paper allowance.
+            light_cap = max(0, min(recheck_cap - lost, text_limit - offset))
+            light_mask = _light_margin_noise(band, light_cap, padding, strength, page_scale, light_diagnostics)
+            if light_mask is not None:
+                final_depth = int(np.flatnonzero(np.any(light_mask, axis=1))[-1]) + 1
+                reason = '옅은 가장자리 점·얼룩 정리'
+                source = 'light-margin-noise'
+                stripes[-1] = (final_depth, None)
+        else:
+            light_diagnostics['reason'] = ('밝은 종이 근거 부족' if not can_scan else '기존 진한 경계 검출 경로 사용')
 
         directions[side] = {
             'first_px': first_depth,
@@ -331,11 +500,16 @@ def cleanup_edge_scan_noise(
             'protection_px': verified - protected_cap,
             'final_px': offset + final_depth if final_depth else 0,
             'residue_px': residue_px,
+            'light_noise_px': int(np.count_nonzero(light_mask)) if light_mask is not None else 0,
+            'light_original_depth_px': lost + final_depth if light_mask is not None else 0,
+            'light_cap_px': light_cap,
+            'ocr_limit_px': text_limit,
+            'light_diagnostics': light_diagnostics,
             'source': source,
             'reason': reason,
         }
 
-    top, bottom, left, right = (decision['final_px'] for decision in directions.values())
+    top, bottom, left, right = (decision['light_original_depth_px'] or decision['final_px'] for decision in directions.values())
     keep = (left, top, width - right, height - bottom)
     keep_w, keep_h = keep[2] - keep[0], keep[3] - keep[1]
     geometry_skipped = keep_w <= 0 or keep_h <= 0 or keep_w / width < 0.90 or keep_h / height < 0.80
@@ -345,6 +519,8 @@ def cleanup_edge_scan_noise(
         for decision in directions.values():
             decision['final_px'] = 0
             decision['residue_px'] = 0
+            decision['light_noise_px'] = 0
+            decision['light_original_depth_px'] = 0
             decision['reason'] = '유지 사각형 검증 실패'
         keep = (0, 0, width, height)
         stripes = [(0, None)] * 4
@@ -357,17 +533,19 @@ def cleanup_edge_scan_noise(
     if rects:
         output = rgb_image.copy()
         mask = np.zeros((height, width), dtype=np.uint8)
-        for region, (depth, residue) in zip(_raster_bands(mask, x0, y0, x1, y1), stripes, strict=True):
+        for region, (depth, _) in zip(_raster_bands(mask, x0, y0, x1, y1), stripes, strict=True):
             region[:depth] = 255
-            if residue is not None:
-                region[depth:depth + len(residue)][residue] = 255
         output.paste((255, 255, 255), (0, 0, width, height), Image.fromarray(mask))
 
     cleaned_pixels = int(np.count_nonzero(mask)) if mask is not None else 0
     stats = {
         'directions': directions,
+        'analysis_dpi': analysis_dpi,
+        'edge_strength': strength,
+        'protection_padding_px': padding,
         'boundary_detected': any(decision['first_px'] for decision in directions.values()),
         'cleaned_pixels': cleaned_pixels,
+        'light_noise_pixels': sum(item['light_noise_px'] for item in directions.values()),
         'rectangles': len(rects),
         'edge_area_ratio': round(cleaned_pixels / max(1, width * height), 4),
         'over_detected': any(decision['fallback_px'] is not None for decision in directions.values()),

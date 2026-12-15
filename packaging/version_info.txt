@@ -1,18 +1,18 @@
 VSVersionInfo(
     ffi=FixedFileInfo(
-        filevers=(1, 0, 0, 0), prodvers=(1, 0, 0, 0), mask=0x3f,
+        filevers=(1, 0, 1, 0), prodvers=(1, 0, 1, 0), mask=0x3f,
         flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0),
     ),
     kids=[
         StringFileInfo([StringTable('041204B0', [
             StringStruct('Comments', 'Developed with OpenAI Codex. Source: https://github.com/Meeor/PDFScanFix'),
             StringStruct('FileDescription', 'PDFScanFix Portable'),
-            StringStruct('FileVersion', '1.0.0'),
+            StringStruct('FileVersion', '1.0.1'),
             StringStruct('InternalName', 'PDFScanFix'),
             StringStruct('LegalCopyright', 'PDFScanFix contributors. Licensed under GNU AGPL v3.'),
             StringStruct('OriginalFilename', 'PDFScanFix.exe'),
             StringStruct('ProductName', 'PDFScanFix'),
-            StringStruct('ProductVersion', '1.0.0'),
+            StringStruct('ProductVersion', '1.0.1'),
         ])]),
         VarFileInfo([VarStruct('Translation', [1042, 1200])]),
     ],

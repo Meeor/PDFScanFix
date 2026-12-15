@@ -99,7 +99,7 @@ class PreviewView(ttk.Frame):
             if not self.overlays:
                 continue
             if mask is not None:
-                alpha = mask.resize((width, height), Image.Resampling.NEAREST).point(
+                alpha = mask.resize((width, height), Image.Resampling.BOX).point(
                     lambda pixel: 145 if pixel else 0
                 )
                 layer = Image.new("RGBA", (width, height), RED)

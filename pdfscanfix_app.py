@@ -157,7 +157,7 @@ class ScrollForm(ttk.Frame):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("PDFScanFix | 문서 보정")
+        root.title("PDFScanFix | 문서 보정 · Edge v2")
         width, height = root.winfo_screenwidth(), root.winfo_screenheight()
         root.geometry(f"{min(1080, width - 55)}x{min(710, height - 100)}")
         root.minsize(min(580, width - 25), min(430, height - 65))
@@ -984,7 +984,7 @@ class App:
                 self.photo_candidate, self.photo_applied = candidate, applied
             self.show_frames()
             if mask is not None and self.overlay_var.get():
-                self.resume_frames_at = time.monotonic() + 0.80
+                self.resume_frames_at = time.monotonic() + 2.0
         elif kind == "advance" and args[0] == self.page_number:
             self.page_bar.configure(value=args[1])
             self.page_text.configure(text=f"현재 페이지 · {self.page_number} / {self.count} ({args[1]}%)")
