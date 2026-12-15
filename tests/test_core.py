@@ -15,7 +15,7 @@ from pdfscanfix_worker import ProcessingJob, process_document, stages_for
 def test_new_settings_enable_every_boolean_option():
     options = asdict(Settings())
     assert all(value for value in options.values() if isinstance(value, bool))
-    assert stages_for(Settings()) == ("load", "photo", "deskew", "center", "sharpen", "edge", "validate", "write")
+    assert stages_for(Settings()) == ("load", "photo", "deskew", "center", "sharpen", "edge", "recenter", "validate", "write")
 
 
 @pytest.mark.parametrize("name", ["", "..", r"..\outside", "C:a", "CON", "LPT1.txt", "a?", "name. "])

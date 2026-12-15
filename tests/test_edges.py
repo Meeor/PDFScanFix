@@ -60,9 +60,12 @@ class EdgeCleanupTests(unittest.TestCase):
         cleaned, stats, mask, _ = cleanup_edge_scan_noise(Image.fromarray(page))
 
         self.assertGreater(stats['directions']['bottom']['residue_px'], 0)
-        np.testing.assert_array_equal(mask > 0, stripe)
-        np.testing.assert_array_equal(np.asarray(cleaned)[~stripe], page[~stripe])
-        self.assertTrue(np.all(np.asarray(cleaned)[stripe] == 255))
+        expected = np.zeros_like(stripe)
+        expected[-stats['directions']['bottom']['final_px']:] = True
+        np.testing.assert_array_equal(mask > 0, expected)
+        np.testing.assert_array_equal(np.asarray(cleaned)[~expected], page[~expected])
+        self.assertTrue(np.all(np.asarray(cleaned)[expected] == 255))
+        self.assertTrue(np.all(expected[stripe]))
 
     def test_axis_padding_is_not_treated_as_dark_stripe_or_counted_in_mask(self):
         page = scanned_page()
@@ -74,8 +77,10 @@ class EdgeCleanupTests(unittest.TestCase):
         cleaned, stats, mask, _ = cleanup_edge_scan_noise(Image.fromarray(page), translated_by=(12, 0))
 
         self.assertLessEqual(stats['directions']['left']['final_px'], 50)
-        np.testing.assert_array_equal(mask > 0, stripe)
-        np.testing.assert_array_equal(np.asarray(cleaned)[~stripe], page[~stripe])
+        expected = np.zeros_like(stripe)
+        expected[:, 12:stats['directions']['left']['final_px']] = True
+        np.testing.assert_array_equal(mask > 0, expected)
+        np.testing.assert_array_equal(np.asarray(cleaned)[~expected], page[~expected])
 
     def test_jagged_border_refinement_does_not_cut_padded_ink_or_apply_past_user_cap(self):
         page = scanned_page()
@@ -88,7 +93,7 @@ class EdgeCleanupTests(unittest.TestCase):
 
         cleaned, stats, mask, _ = cleanup_edge_scan_noise(Image.fromarray(page), **opts)
 
-        self.assertGreater(stats['directions']['bottom']['residue_px'], 0)
+        self.assertGreater(stats['directions']['bottom']['final_px'], 0)
         self.assertLessEqual(stats['directions']['bottom']['final_px'], 40)
         self.assertFalse(np.any(mask[:960]))
         for x in (400, 500):

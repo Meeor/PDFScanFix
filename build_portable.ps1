@@ -1,15 +1,27 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$PythonExe,
     [string]$Wheelhouse,
     [string]$ModelPath,
     [string]$VCRedistDirectory,
-    [string]$BuildEnvironment = (Join-Path $PSScriptRoot '.venv-build'),
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist')
+    [string]$BuildEnvironment,
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $projectPath = $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($projectPath)) {
+    $projectPath = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+if ([string]::IsNullOrWhiteSpace($projectPath)) {
+    throw 'Cannot determine the build script directory.'
+}
+if ([string]::IsNullOrWhiteSpace($BuildEnvironment)) {
+    $BuildEnvironment = Join-Path $projectPath '.venv-build'
+}
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Join-Path $projectPath 'dist'
+}
 $packagingPath = Join-Path $projectPath 'packaging'
 $packageCache = Join-Path $projectPath 'packaging-cache'
 $distPath = [IO.Path]::GetFullPath($OutputDirectory)
